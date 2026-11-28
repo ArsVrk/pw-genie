@@ -5,7 +5,7 @@
 
 const BUILD_CLASSES = ['Воїн', 'Маг', 'Жрець', 'Друїд', 'Перевертень', 'Вбивця', 'Лучник', 'Страж', 'Шаман', 'Містик'];
 const PB = { list: [], cats: ['ПвП', 'ПвЕ'], editId: null, loaded: false, error: '',
-  comments: {}, cmtOn: false, ver: 0 };   // comments by build id; cmtOn = the comments table exists
+  comments: {}, cmtOn: false, ver: 0, likes: {}, likeOn: false };   // likes: build id -> count   // comments by build id; cmtOn = the comments table exists
 
 /* ---------- storage of the author's secret and own builds (this browser only) ---------- */
 const store = {
@@ -23,6 +23,7 @@ function mySecret() {
 const myBuilds = () => store.get('pwg_own', []);
 const isMine = (id) => myBuilds().includes(id);
 const myComments = () => store.get('pwg_own_c', []);
+const myLikes = () => store.get('pwg_likes', []);
 
 /* ---------- Supabase REST ---------- */
 const sbOn = () => !!(SUPABASE.url && SUPABASE.key);
@@ -52,6 +53,12 @@ async function loadBuilds() {
     cm.forEach((c) => { (PB.comments[c.build_id] ||= []).push(c); });
     PB.cmtOn = true;
   } catch { PB.cmtOn = false; }
+  try {   // likes are optional too
+    const lk = await sb('build_likes?select=build_id&limit=20000');
+    PB.likes = {};
+    lk.forEach((l) => { PB.likes[l.build_id] = (PB.likes[l.build_id] || 0) + 1; });
+    PB.likeOn = true;
+  } catch { PB.likeOn = false; }
   PB.loaded = true;
   PB.ver++;
 }
@@ -106,6 +113,8 @@ function linkify(text) {
 }
 
 /* ---------- the list in «Білди» ---------- */
+const likeBtn = (b) => (PB.likeOn ? `<button type="button" class="pb-like${myLikes().includes(b.id) ? ' on' : ''}" data-act="like"
+  title="${myLikes().includes(b.id) ? 'Прибрати свій лайк' : 'Подобається'}">♥ <b>${PB.likes[b.id] || 0}</b></button>` : '');
 const buildHref = (b) => `#calc/${esc(b.state)}&amp;b=${b.id}`;
 function playerBuildCard(b) {
   const bg = buildGenie(b.state);
@@ -122,6 +131,7 @@ function playerBuildCard(b) {
     ${b.comment ? `<p class="pb-comment">${linkify(b.comment)}</p>` : ''}
     <div class="b-foot"><span class="muted">${date}</span><span class="pb-act">
       ${isMine(b.id) ? '<button type="button" class="ghost" data-act="edit">Редагувати</button><button type="button" class="ghost" data-act="del">Видалити</button>' : ''}
+      ${likeBtn(b)}
       ${PB.cmtOn ? `<a class="btn-link dim" data-act="cmts" href="${buildHref(b)}&amp;c=1" title="Коментарі — у калькуляторі під білдом">💬 ${(PB.comments[b.id] || []).length}</a>` : ''}
       <a class="btn-link" href="${buildHref(b)}">У калькулятор →</a></span></div>
   </article>`;
@@ -153,15 +163,20 @@ function renderPlayerBuilds() {
   const f = { cls: $('#pb-cls')?.value || '', cat: $('#pb-cat')?.value || '', q: ($('#pb-q')?.value || '').trim().toLowerCase() };
   const list = PB.list.filter((b) => (!f.cls || b.class === f.cls) && (!f.cat || b.category === f.cat)
     && (!f.q || b.nick.toLowerCase().includes(f.q) || b.comment.toLowerCase().includes(f.q)));
+  const sort = $('#pb-sort')?.value || 'new';
+  const score = { likes: (b) => PB.likes[b.id] || 0, cmts: (b) => (PB.comments[b.id] || []).length }[sort];
+  if (score) list.sort((a, b) => score(b) - score(a));   // stable: equal ones stay newest first
   if (!$('#pb-filters')) {
     box.innerHTML = `<div id="pb-filters" class="tf-row pb-filters">
         <label>Клас <select id="pb-cls"><option value="">усі</option>${BUILD_CLASSES.map((c) => `<option>${c}</option>`).join('')}</select></label>
         <label>Категорія <select id="pb-cat"><option value="">усі</option></select></label>
+        <label>Сортувати <select id="pb-sort"><option value="new">нові</option><option value="likes">популярні ♥</option>
+          <option value="cmts">обговорювані 💬</option></select></label>
         <input id="pb-q" type="search" placeholder="Нік або коментар…">
         <span class="count" id="pb-count"></span>
         <a class="btn-link" href="#calc">+ Зберегти свій білд</a></div>
       <div id="pb-list" class="builds"></div>`;
-    ['#pb-cls', '#pb-cat', '#pb-q'].forEach((q) => $(q).addEventListener('input', renderPlayerBuilds));
+    ['#pb-cls', '#pb-cat', '#pb-sort', '#pb-q'].forEach((q) => $(q).addEventListener('input', renderPlayerBuilds));
     $('#pb-list').addEventListener('click', onBuildAction);
 
   }
@@ -178,7 +193,16 @@ async function onBuildAction(ev) {
   if (!btn) return;
   const id = btn.closest('[data-id]').dataset.id;
   const b = PB.list.find((x) => x.id === id);
-  if (btn.dataset.act === 'cmts') {   // the link navigates; then show the comments under the calculator
+  if (btn.dataset.act === 'like') {
+    btn.disabled = true;
+    try {
+      const on = await sb('rpc/toggle_like', { method: 'POST', body: JSON.stringify({ p_build: id, p_secret: mySecret() }) });
+      store.set('pwg_likes', on ? [...new Set([...myLikes(), id])] : myLikes().filter((x) => x !== id));
+      PB.likes[id] = Math.max(0, (PB.likes[id] || 0) + (on ? 1 : -1));
+      PB.ver++;   // the build block under the calculator re-renders too
+      renderPlayerBuilds(); renderCalcBuild();
+    } catch (e) { alert(`Не вдалося: ${e.message}`); btn.disabled = false; }
+  } else if (btn.dataset.act === 'cmts') {   // the link navigates; then show the comments under the calculator
     setTimeout(() => $('#c-build').scrollIntoView({ behavior: 'smooth' }), 350);
   } else if (btn.dataset.act === 'close') {
     C.build = ''; renderCalc();
@@ -293,7 +317,7 @@ function renderCalcBuild() {
     box.dataset.id = b.id;
     box.innerHTML = `<div class="cb-head"><span class="muted">Білд гравця</span> <b class="pb-nick">${esc(b.nick)}</b>
         <span class="tag cls">${esc(b.class)}</span><span class="tag mode">${esc(b.category)}</span>
-        <span class="pb-lv">Рів. ${b.level}</span>
+        <span class="pb-lv">Рів. ${b.level}</span>${likeBtn(b)}
         <span class="tag warn cb-changed" title="Можна зберегти як новий білд${isMine(b.id) ? ' або оновити свій' : ''} кнопкою «Зберегти»">змінено</span>
         <span class="cb-act"><a class="btn-link" href="#builds">До білдів</a>
         <button type="button" class="ghost" data-act="close" title="Закрити — далі звичайний калькулятор">×</button></span></div>
