@@ -156,7 +156,7 @@ function renderSkillCards() {
     const card = h('article', { class: `skill-card${skillBlockers(s).length || !lvOk ? ' blocked' : ''}` }, `
       <header>
         <img src="${iconSrc(s.id)}" alt="" data-tip="tree:${s.id}">
-        <div class="sc-title"><b>${esc(s.name)}</b>${learn && learn.name !== s.name ? `<small>у вікні вивчення: «${esc(learn.name)}»</small>` : ''}</div>
+        <div class="sc-title"><b>${esc(s.name)}</b>${learn && learn.name !== s.name ? `<small>у дереві скілів: «${esc(learn.name)}»</small>` : ''}</div>
         <div class="sc-lv">
           <button type="button" data-d="-1" aria-label="Нижчий рівень">−</button>
           <span>Рів. <b>${lv}</b>/${s.max_level}</span>
